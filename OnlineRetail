@@ -1,0 +1,231 @@
+import streamlit as st
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+from sklearn.preprocessing import StandardScaler
+from sklearn.cluster import KMeans, DBSCAN, AgglomerativeClustering
+
+
+st.title("Retail Customer Segmentation")
+st.write("Analyze retail sales and group customers using clustering.")
+
+
+# Upload dataset
+uploaded_file = st.sidebar.file_uploader(
+    "Upload Online Retail CSV",
+    type=["csv"]
+)
+
+if uploaded_file is None:
+    st.info("Please upload your Online Retail CSV file.")
+    st.stop()
+
+
+# Read dataset
+try:
+    df = pd.read_csv(uploaded_file, encoding="latin1")
+except Exception as e:
+    st.error("Error reading file: " + str(e))
+    st.stop()
+
+st.sidebar.success("File uploaded successfully")
+
+
+# Check required columns
+required = ["CustomerID", "InvoiceNo", "InvoiceDate", "Quantity", "UnitPrice"]
+
+missing = []
+for col in required:
+    if col not in df.columns:
+        missing.append(col)
+
+if len(missing) > 0:
+    st.error("Required columns are missing: " + str(missing))
+    st.stop()
+
+
+# Data cleaning
+df = df.dropna(subset=required).copy()
+
+df["CustomerID"] = df["CustomerID"].astype(str)
+df["InvoiceDate"] = pd.to_datetime(
+    df["InvoiceDate"], errors="coerce", dayfirst=True
+)
+df["Quantity"] = pd.to_numeric(df["Quantity"], errors="coerce")
+df["UnitPrice"] = pd.to_numeric(df["UnitPrice"], errors="coerce")
+
+df = df.dropna(subset=required)
+df["Sales"] = df["Quantity"] * df["UnitPrice"]
+
+
+# Make customer data
+customer_sale = df.groupby("CustomerID")["Sales"].sum()
+customer_orders = df.groupby("CustomerID")["InvoiceNo"].nunique()
+
+order_dates = df.groupby("CustomerID")["InvoiceDate"].agg(["min", "max"])
+reorder_time = (order_dates["max"] - order_dates["min"]).dt.days
+
+customer_df = pd.DataFrame({
+    "CustomerSale": customer_sale,
+    "NumberOfOrders": customer_orders,
+    "ReorderTime": reorder_time
+}).reset_index()
+
+customer_df = customer_df.replace([np.inf, -np.inf], np.nan)
+customer_df = customer_df.dropna()
+
+if len(customer_df) < 2:
+    st.error("There are not enough customers for analysis.")
+    st.stop()
+
+
+# Sidebar options
+b1 = st.sidebar.checkbox("Show retail data")
+if b1:
+    st.subheader("Retail Dataset")
+    st.dataframe(df)
+
+b2 = st.sidebar.checkbox("Show customer data")
+if b2:
+    st.subheader("Customer Dataset")
+    st.dataframe(customer_df)
+
+b3 = st.sidebar.checkbox("Show summary")
+if b3:
+    st.subheader("Retail Summary")
+    st.write("Total Transactions:", len(df))
+    st.write("Total Customers:", customer_df["CustomerID"].nunique())
+    st.write("Total Sales:", round(df["Sales"].sum(), 2))
+    st.write("Total Invoices:", df["InvoiceNo"].nunique())
+    st.write(customer_df.describe())
+
+
+# Data analysis
+b4 = st.sidebar.checkbox("Data analysis plots")
+
+if b4:
+    st.subheader("Data Analysis")
+
+    feature = st.selectbox(
+        "Select Feature",
+        ["CustomerSale", "NumberOfOrders", "ReorderTime"]
+    )
+
+    fig, ax = plt.subplots()
+    sns.histplot(customer_df[feature], bins=30, kde=True, ax=ax)
+    ax.set_title("Distribution of " + feature)
+    st.pyplot(fig)
+    plt.close(fig)
+
+    fig, ax = plt.subplots()
+    sns.boxplot(x=customer_df[feature], ax=ax)
+    ax.set_title("Boxplot of " + feature)
+    st.pyplot(fig)
+    plt.close(fig)
+
+    st.subheader("Correlation Heatmap")
+    fig, ax = plt.subplots(figsize=(7, 4))
+    sns.heatmap(
+        customer_df[["CustomerSale", "NumberOfOrders", "ReorderTime"]].corr(),
+        annot=True,
+        cmap="coolwarm",
+        ax=ax
+    )
+    st.pyplot(fig)
+    plt.close(fig)
+
+
+# Customer clustering
+b5 = st.sidebar.checkbox("Customer clustering")
+
+if b5:
+    st.subheader("Customer Clustering")
+
+    algorithm = st.sidebar.selectbox(
+        "Select Algorithm",
+        ["K-Means", "DBSCAN", "Hierarchical Clustering"]
+    )
+
+    features = ["CustomerSale", "NumberOfOrders", "ReorderTime"]
+    X = customer_df[features]
+
+    scaler = StandardScaler()
+    X_scaled = scaler.fit_transform(X)
+
+    if algorithm == "K-Means":
+        n = st.sidebar.number_input(
+            "Number of clusters",
+            min_value=2,
+            max_value=min(10, len(customer_df)),
+            value=min(3, len(customer_df)),
+            step=1
+        )
+        model = KMeans(n_clusters=int(n), random_state=42, n_init=10)
+        labels = model.fit_predict(X_scaled)
+
+    elif algorithm == "DBSCAN":
+        eps = st.sidebar.number_input(
+            "EPS", min_value=0.1, max_value=5.0, value=0.5, step=0.1
+        )
+        min_samples = st.sidebar.number_input(
+            "Minimum samples", min_value=2, max_value=20, value=5, step=1
+        )
+        model = DBSCAN(eps=eps, min_samples=int(min_samples))
+        labels = model.fit_predict(X_scaled)
+
+    else:
+        n = st.sidebar.number_input(
+            "Number of clusters",
+            min_value=2,
+            max_value=min(10, len(customer_df)),
+            value=min(3, len(customer_df)),
+            step=1
+        )
+        model = AgglomerativeClustering(n_clusters=int(n))
+        labels = model.fit_predict(X_scaled)
+
+    result = customer_df.copy()
+    result["Cluster"] = labels
+
+    st.write("Cluster Results")
+    st.dataframe(result)
+
+    st.subheader("Customer Cluster Plot")
+    fig, ax = plt.subplots(figsize=(9, 5))
+    sns.scatterplot(
+        data=result,
+        x="NumberOfOrders",
+        y="CustomerSale",
+        hue="Cluster",
+        palette="viridis",
+        ax=ax
+    )
+    ax.set_title(algorithm)
+    st.pyplot(fig)
+    plt.close(fig)
+
+    st.subheader("Customers in Each Cluster")
+    st.bar_chart(result["Cluster"].value_counts().sort_index())
+
+    st.subheader("Cluster Summary")
+    st.write(result.groupby("Cluster")[features].mean())
+
+    result_csv = result.to_csv(index=False).encode("utf-8")
+    st.download_button(
+        "Download Cluster Results",
+        result_csv,
+        "customer_segments.csv",
+        "text/csv"
+    )
+
+
+# Download customer data
+customer_csv = customer_df.to_csv(index=False).encode("utf-8")
+st.sidebar.download_button(
+    "Download Customer Data",
+    customer_csv,
+    "customer_features.csv",
+    "text/csv"
+)
